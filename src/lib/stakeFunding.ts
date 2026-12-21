@@ -175,3 +175,33 @@ export function verifyStake(
 export function isEoaCode(code: string | undefined | null) {
   return !code || code === '0x' || /^0xef0100[0-9a-f]{40}$/i.test(code)
 }
+
+// Cancelled funding can leave an unsubmitted external plan in wallet history.
+// A changed balance alone cannot release an uncertain action.
+export async function pendingStake(
+  actions: AcceptedActionStatus[],
+  owner: Address,
+  embedded: Address,
+  recoveryStatus: (id: string) => Promise<string>,
+) {
+  for (const action of actions) {
+    const plan = action.externalExecution
+    if (
+      !plan?.recoveryKey.startsWith('safenet-') ||
+      plan.status === 'complete' ||
+      plan.executor.toLowerCase() !== owner.toLowerCase() ||
+      action.user.toLowerCase() !== embedded.toLowerCase()
+    )
+      continue
+    if (
+      action.status === 'error' &&
+      action.intents.length === 1 &&
+      plan.status === 'awaiting-wallet' &&
+      plan.calls.every((c) => c.status === 'unsubmitted') &&
+      (await recoveryStatus(action.actionId)) === 'cancelled'
+    )
+      continue
+    return action
+  }
+  return null
+}

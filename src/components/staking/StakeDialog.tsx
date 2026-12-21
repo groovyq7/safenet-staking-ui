@@ -52,6 +52,7 @@ type StakeDialogProps = {
 
 export function StakeDialog(props: StakeDialogProps) {
   const { address, connector } = useAccount()
+  useResetOnWalletChange(() => props.onOpenChange(false))
   if (
     !mainnetStake ||
     !address ||
@@ -60,8 +61,8 @@ export function StakeDialog(props: StakeDialogProps) {
     connector.type === 'safe' ||
     window.self !== window.top
   )
-    return <StakeForm {...props} fundingEligible={false} />
-  return <WalletStake {...props} owner={address} />
+    return <StakeForm key={address} {...props} fundingEligible={false} />
+  return <WalletStake key={address} {...props} owner={address} />
 }
 
 function WalletStake({ owner, ...props }: StakeDialogProps & { owner: Address }) {
@@ -232,7 +233,6 @@ function StakeForm({
   const walletBalanceLabel = balanceValue !== undefined ? formatTokenAmount(balanceValue) : '—'
 
   useSafeQueuedToast(isStakeSafeQueued)
-  useResetOnWalletChange(() => handleOpenChange(false))
 
   useTxSuccessNotify(isStaked, () => {
     toast.success('Stake confirmed', {
@@ -356,6 +356,7 @@ function StakeForm({
       title="Stake SAFE"
       progress={progress}
       {...(showStepper ? { progressTitle: stakeStepTitle(stakeSteps.current) } : {})}
+      networkSwitchInProgress={fundingBusy}
       dismissLocked={fundingBusy || isSigningTx || isBatchSigning || isSigningApproval}
       cancelDisabled={txBusy || fundingBusy}
       footerClassName="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end"

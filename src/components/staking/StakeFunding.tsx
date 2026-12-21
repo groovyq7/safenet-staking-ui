@@ -11,12 +11,12 @@ import {
   getChainName,
   relayerService,
   SpiceFlowProvider,
-  useSpiceActionActivity,
   useSpiceSupply,
   type AcceptedActionStatus,
   type Asset,
   type BuildActionCallsContext,
 } from '@spicenet-io/spiceflow-ui'
+import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   erc20Abi,
@@ -39,6 +39,7 @@ import { formatPercentFromRate, truncateStakeAddress } from '@/lib/format'
 import { queryClient } from '@/lib/queryClient'
 import {
   isEoaCode,
+  pendingStake,
   recoverStake,
   safeToken,
   stakeCalls,
@@ -182,40 +183,55 @@ function FundingAccount(props: Props) {
 
 type FundingProps = Props & { embedded: Address }
 
+async function previousFunding(owner: Address, embedded: Address) {
+  const actions = await relayerService.getWalletActions(embedded)
+  return pendingStake(actions, owner, embedded, (id) =>
+    relayerService.getIntentRecoveryStatus(id, 0),
+  )
+}
+
 function FundingActivity(props: FundingProps) {
   const { review, embedded, order } = props
-  const activity = useSpiceActionActivity(embedded)
-  const [started, setStarted] = useState(false)
-  if (!started) {
-    if (activity.error)
-      return <p role="alert">Could not check previous funding. Wait before paying.</p>
-    if (!activity.updatedAt) return <p role="status">Checking previous funding…</p>
-    const prior = activity.actions.find(
-      (a) =>
-        a.externalExecution?.recoveryKey.startsWith('safenet-') &&
-        same(a.externalExecution.executor, review.owner) &&
-        same(a.user, embedded) &&
-        a.externalExecution.status !== 'complete',
-    )
-    if (prior?.externalExecution) {
-      let original: StakeOrder
-      try {
-        original = recoverStake(review, prior.externalExecution)
-      } catch {
-        return (
-          <p role="alert">
-            Check your pending stake with the original validator. The current details do not match.
-          </p>
-        )
-      }
-      return <Checkout key={prior.actionId} {...props} order={original} prior={prior} />
-    }
-    if (!order)
+  const [started, setStarted] = useState<{ order: StakeOrder; prior?: AcceptedActionStatus }>()
+  const previous = useQuery({
+    queryKey: ['stakeFunding', review.owner, embedded],
+    queryFn: () => previousFunding(review.owner, embedded),
+    enabled: !started,
+    staleTime: 0,
+    gcTime: 0,
+    retry: 1,
+  })
+
+  // Keep the original controller mounted through receipt verification, including on resume.
+  if (!started && previous.isError)
+    return <p role="alert">Could not check previous funding. Wait before paying.</p>
+  if (!started && (previous.isPending || previous.isFetching))
+    return <p role="status">Checking previous funding…</p>
+  const prior = started ? started.prior : previous.data
+  if (prior?.externalExecution) {
+    let original: StakeOrder
+    try {
+      original = started?.order ?? recoverStake(review, prior.externalExecution)
+    } catch {
       return (
-        <p role="status">No pending funding found. Check your portfolio for confirmed stakes.</p>
+        <p role="alert">
+          Check your pending stake with the original validator. The current details do not match.
+        </p>
       )
+    }
+    return (
+      <Checkout
+        key={prior.actionId}
+        {...props}
+        order={original}
+        prior={prior}
+        onStart={() => setStarted({ order: original, prior })}
+      />
+    )
   }
-  return order ? <Checkout {...props} order={order} onStart={() => setStarted(true)} /> : null
+  if (!order)
+    return <p role="status">No pending funding found. Check your portfolio for confirmed stakes.</p>
+  return <Checkout {...props} order={order} onStart={() => setStarted({ order })} />
 }
 
 function Checkout({
@@ -337,17 +353,8 @@ function Checkout({
         !same(flow.assets.embeddedWalletAddress, embedded)
       )
         throw Error('The quote or wallet changed. Review funding again.')
-      const [recent] = await Promise.all([
-        relayerService.getWalletActions(embedded),
-        validate(false),
-      ])
-      if (
-        recent.some(
-          (a) =>
-            a.externalExecution?.recoveryKey === key && a.externalExecution.status !== 'complete',
-        )
-      )
-        throw Error('Check the original funding before continuing.')
+      const [recent] = await Promise.all([previousFunding(owner, embedded), validate(false)])
+      if (recent) throw Error('Check the original funding before continuing.')
     },
     onSuccess: proof,
   })
@@ -377,6 +384,7 @@ function Checkout({
         await flow.submitPay()
         return
       }
+      onStart?.()
       const [execution, history] = await Promise.all([
         relayerService.getExternalExecution(active.actionId),
         relayerService.getWalletActions(embedded),
@@ -397,6 +405,10 @@ function Checkout({
         !hash ||
         !isHash(hash) ||
         !status.canResumeExternalAction ||
+        execution.status === 'failed' ||
+        execution.calls.some((call) =>
+          ['conflict', 'reverted', 'unverified'].includes(call.status),
+        ) ||
         status.actionId !== active.actionId
       )
         throw Error(
@@ -429,7 +441,13 @@ function Checkout({
       a.balance > 0n &&
       !(a.chainId === 1 && same(a.address, safeToken)),
   )
-  const problem = error || status.error || status.recoveryError
+  const problem =
+    error ||
+    status.error ||
+    status.recoveryError ||
+    (active?.externalExecution?.status === 'failed'
+      ? 'Check your previous transactions before continuing.'
+      : null)
   const pending =
     active ||
     status.pending ||

@@ -11,6 +11,7 @@ import { describe, it, expect } from 'vitest'
 
 import {
   isEoaCode,
+  pendingStake,
   stakeKey,
   stakeCalls,
   staking,
@@ -164,4 +165,28 @@ describe('SAFE shortfall funding', () => {
     ])
       expect(() => verifyStake(order, hash, { ...receipt, ...patch }, position)).toThrow()
   })
+})
+
+it('only clears a cancelled source with no attempted external calls', async () => {
+  const event = {
+    externalExecution: execution,
+    status: 'error',
+    user: validator,
+    actionId: 'test',
+    autoContinue: true,
+    createdAt: '',
+    intents: [{ intentId: 'test/0', status: 'error', steps: [] }],
+  }
+  expect(await pendingStake([event], owner, validator, async () => 'cancelled')).toBeNull()
+  expect(await pendingStake([event], owner, validator, async () => 'unresolved')).toBe(event)
+  const attempted = {
+    ...event,
+    externalExecution: {
+      ...execution,
+      calls: execution.calls.map((c) => ({ ...c, status: 'prepared' as const })),
+    },
+  }
+  expect(await pendingStake([event, attempted], owner, validator, async () => 'cancelled')).toBe(
+    attempted,
+  )
 })
